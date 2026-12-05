@@ -16,3 +16,4 @@ cookies*.txt
 *.opus
 * - chapters.txt
 * - parts.txt
+.pytest_cache/
