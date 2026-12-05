@@ -7,7 +7,7 @@ Add as many books as you want to the queue. They are processed one after another
 ## Setup (once)
 1. Install Python if you don't have it:  `winget install Python.Python.3.12`
 2. yt-dlp and ffmpeg must be on PATH:   `winget install yt-dlp.yt-dlp Gyan.FFmpeg`
-3. Keep `audiobook_maker.py` and `Audiobook Maker.bat` in the same folder.
+3. Get the code: `git clone https://github.com/NoaS100/audiobook-maker.git`. To update later, run `git pull` inside the folder.
 
 ## Usage
 1. Double-click **Audiobook Maker.bat**
@@ -58,6 +58,20 @@ The choice is saved and used for every download.
 - The last chapter's end is set automatically from the audio length.
 - Two lines with the same time are merged into one chapter (`Part 1: X` + `Chapter 1` → `Chapter 1 - Part 1: X`).
 - Lines without a time are ignored, so you can paste the whole video description.
+
+## For developers: code layout
+```
+audiobook_maker/
+  __main__.py    start the app:  python -m audiobook_maker
+  gui.py         the tkinter window
+  builder.py     make_audiobook: YouTube links -> finished M4B
+  youtube.py     yt-dlp: video info, comments, playlists, login, error messages
+  media.py       ffprobe/ffmpeg helpers: duration, codec, chapters file
+  timestamps.py  reading timestamps and building the chapter list (pure logic)
+  process.py     running external programs and reading their output
+tests/           pytest tests
+```
+Dependencies only point down the list: `gui` uses `builder`, which uses `youtube`/`media`, which use `timestamps`/`process`.
 
 ## For developers: tests
 The tests check the timestamp parsing and chapter logic (no YouTube or ffmpeg needed).

@@ -4,7 +4,7 @@ Tests for reading timestamps and building the chapter list.
 Run from the project folder:
     python -m pytest
 """
-import audiobook_maker as abm
+from audiobook_maker import timestamps as abm
 
 
 def titles(text):

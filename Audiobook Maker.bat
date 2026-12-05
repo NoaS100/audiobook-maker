@@ -1,3 +1,3 @@
 @echo off
 cd /d "%~dp0"
-start "" pythonw audiobook_maker.py
+start "" pythonw -m audiobook_maker
