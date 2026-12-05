@@ -58,3 +58,10 @@ The choice is saved and used for every download.
 - The last chapter's end is set automatically from the audio length.
 - Two lines with the same time are merged into one chapter (`Part 1: X` + `Chapter 1` → `Chapter 1 - Part 1: X`).
 - Lines without a time are ignored, so you can paste the whole video description.
+
+## For developers: tests
+The tests check the timestamp parsing and chapter logic (no YouTube or ffmpeg needed).
+```
+pip install pytest
+python -m pytest
+```

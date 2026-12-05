@@ -145,6 +145,9 @@ def _clean_title(text):
     return t.strip()
 
 
+NUMBER_ONLY = re.compile(r"#?\s*(\d{1,3})\s*[.):\-–—]*")
+
+
 def parse_timestamps(text, fill_empty=True):
     """
     Parse lines like:
@@ -156,7 +159,7 @@ def parse_timestamps(text, fill_empty=True):
     (e.g. "Part 1: The Birthday" + "Chapter 1" -> "Chapter 1 - Part 1: The Birthday").
     """
     entries = []
-    for line in text.splitlines():
+    for line in extract_timestamp_lines(text).splitlines():
         m = TS_RE.search(line)
         if not m:
             continue
@@ -166,6 +169,9 @@ def parse_timestamps(text, fill_empty=True):
             ms += int(frac.ljust(3, "0"))
         title = _clean_title(line[:m.start()] + " " + line[m.end():])
         title = re.sub(r"\s{2,}", " ", title)
+        num = NUMBER_ONLY.fullmatch(title)
+        if num:                                   # "9", "#9", "9." -> "Chapter 9"
+            title = f"Chapter {int(num.group(1))}"
         entries.append([ms, title])
 
     merged = []
@@ -254,17 +260,49 @@ CHAPTER_WORDS = re.compile(r"\b(chapter|ch\.?|part|prologue|epilogue|opening|int
                            re.IGNORECASE)
 
 
+RANGE_SEP = re.compile(r"\s*(-|–|—|~|to|until)\s*", re.IGNORECASE)
+
+
 def extract_timestamp_lines(text):
-    """Keep only lines with timestamps. Inline catalogs ("0:00 Intro 1:33 Ch 1 44:41 Ch 2")
-    are split into separate lines."""
+    """
+    Keep only lines with timestamps, one chapter per line.
+    - "0:00 - 1:33 Opening" is a range: the end time is dropped, it stays one chapter.
+    - A line with several chapters is split into separate lines. The names can come after
+      the times ("0:00 Intro 1:33 Ch 1") or before them ("Ch 1: 0:00 | Ch 2: 45:12").
+    """
     out = []
     for line in (text or "").splitlines():
         hits = list(TS_RE.finditer(line))
-        if len(hits) >= 3:
-            cuts = [h.start() for h in hits] + [len(line)]
-            out += [line[a:b].strip() for a, b in zip(cuts, cuts[1:])]
-        elif hits:
-            out.append(line.strip())
+        if not hits:
+            continue
+        # times that only end a range ("start - end") are removed from the line
+        starts, range_ends = [hits[0]], []
+        for prev, h in zip(hits, hits[1:]):
+            if RANGE_SEP.fullmatch(line[prev.end():h.start()]):
+                range_ends.append(h)
+            else:
+                starts.append(h)
+
+        def without_range_ends(a, b):
+            seg = line[a:b]
+            for r in reversed(range_ends):
+                if a <= r.start() and r.end() <= b:
+                    seg = seg[:r.start() - a] + " " + seg[r.end() - a:]
+            seg = re.sub(r"(\d)\s*(-|–|—|~)\s+", r"\1 ", seg)   # leftover dash of the removed range
+            return seg.strip()
+
+        if len(starts) == 1:
+            out.append(without_range_ends(0, len(line)))
+            continue
+        names_before = bool(re.search(r"\w", line[:starts[0].start()]))
+        if names_before:     # "Ch 1: 0:00 | Ch 2: 45:12" -> each name belongs to the time after it
+            cuts = [0] + [h.end() for h in starts[:-1]]
+            ends = [h.end() for h in starts]
+            ends[-1] = len(line)
+        else:                # "0:00 Intro 1:33 Ch 1" -> each name belongs to the time before it
+            cuts = [h.start() for h in starts]
+            ends = cuts[1:] + [len(line)]
+        out += [without_range_ends(a, b) for a, b in zip(cuts, ends)]
     return "\n".join(out)
 
 
