@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Personal data / state created when the app runs
+queue.json
+settings.json
+cookies*.txt
+
+# Output and temp files
+*.m4b
+*.webm
+*.m4a
+*.opus
+* - chapters.txt
+* - parts.txt
