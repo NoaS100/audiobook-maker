@@ -10,6 +10,7 @@ import threading
 from pathlib import Path
 
 from .builder import check_parts, job_parts, make_audiobook
+from .jobqueue import DONE, FAILED, RUNNING, WAITING, JobQueue
 from .process import check_tools
 from .timestamps import combine_parts, combine_parts_detailed, parse_timestamps, seconds_to_ts, validate_chapters
 from .youtube import BROWSERS, COOKIES, book_title_from_video, fetch_playlist, fetch_video_info, update_ytdlp
@@ -36,7 +37,6 @@ FORM_KEYS = ("title", "author", "comment", "genre", "cover", "out_dir", "bitrate
 
 def main():
     import tkinter as tk
-    import uuid
     from tkinter import ttk, filedialog, messagebox, scrolledtext, simpledialog
 
     settings = {}
@@ -46,26 +46,11 @@ def main():
         except Exception:
             pass
 
-    # ---- job queue state (shared with worker thread; guarded by lock) ----
-    lock = threading.Lock()
-    jobs = []
-    state = {"paused": False, "running_id": None}
-    wake = threading.Event()
-
-    if QUEUE_FILE.exists():
-        try:
-            for j in json.loads(QUEUE_FILE.read_text(encoding="utf-8")):
-                if j.get("status") == "Running":
-                    j["status"] = "Waiting"
-                j["parts"] = job_parts(j)
-                jobs.append(j)
-        except Exception:
-            pass
-
-    def save_queue():
-        with lock:
-            data = [dict(j) for j in jobs]
-        QUEUE_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    # Messages from background threads to the window. Only the main thread may touch
+    # tkinter widgets, so threads put messages here and poll() handles them.
+    ui_q = queue.Queue()
+    jq = JobQueue(QUEUE_FILE, run_job=make_audiobook, check_tools=check_tools,
+                  on_event=lambda event: ui_q.put(("jq", event)))
 
     root = tk.Tk()
     root.title("Audiobook Maker")
@@ -303,9 +288,9 @@ def main():
     sb = ttk.Scrollbar(tree_frame, orient="vertical", command=tree.yview)
     sb.grid(row=0, column=1, sticky="ns")
     tree.configure(yscrollcommand=sb.set)
-    tree.tag_configure("Done", foreground="#1a7f37")
-    tree.tag_configure("Failed", foreground="#cf222e")
-    tree.tag_configure("Running", foreground="#0969da")
+    tree.tag_configure(DONE, foreground="#1a7f37")
+    tree.tag_configure(FAILED, foreground="#cf222e")
+    tree.tag_configure(RUNNING, foreground="#0969da")
     row += 1
 
     q_btns = ttk.Frame(frm)
@@ -331,8 +316,6 @@ def main():
     log_box.grid(row=row, column=0, columnspan=3, sticky="nsew", **pad)
     frm.rowconfigure(row, weight=1)
 
-    ui_q = queue.Queue()
-
     def write_log(msg):
         log_box.configure(state="normal")
         log_box.insert("end", msg + "\n")
@@ -350,71 +333,56 @@ def main():
         return len(combine_parts([p["chapters_text"] for p in parts]))
 
     # ---------------- queue helpers ----------------
-    def find(job_id):
-        for j in jobs:
-            if j["id"] == job_id:
-                return j
-        return None
+    def status_text(j):
+        """How a job's status is shown in the Status column."""
+        st = j["status"]
+        if st != RUNNING:
+            return {WAITING: "Waiting", DONE: "Done", FAILED: "Failed"}.get(st, st)
+        step = j.get("step") or ""
+        short = step.split(":")[0].replace("Step ", "")
+        m = re.search(r"\(part (\d+/\d+)\)", step)
+        if m:
+            short += f" part {m.group(1)}"
+        frac = j.get("progress")
+        pct = f" {int(frac * 100)}%" if frac is not None else ""
+        return f"Running {short}{pct}".strip()
 
     def refresh_tree():
         sel = tree.selection()
         tree.delete(*tree.get_children())
-        with lock:
-            snapshot = [dict(j) for j in jobs]
-        for j in snapshot:
-            st = j["status"]
+        for j in jq.jobs():
             parts = job_parts(j)
-            tree.insert("", "end", iid=j["id"], tags=(st.split()[0] if st else "",),
-                        values=(j["title"], j["author"], len(parts), chapter_count(parts), st))
+            tree.insert("", "end", iid=j["id"], tags=(j["status"],),
+                        values=(j["title"], j["author"], len(parts), chapter_count(parts), status_text(j)))
         if sel and tree.exists(sel[0]):
             tree.selection_set(sel[0])
+        pause_btn.configure(text="▶  Resume queue" if jq.paused else "⏸  Pause queue")
 
-    def set_status(job_id, st):
-        with lock:
-            j = find(job_id)
-            if j:
-                j["status"] = st
-        if tree.exists(job_id):
-            tree.set(job_id, "status", st)
-            tree.item(job_id, tags=(st.split()[0],))
-
-    def selected_job():
+    def selected_id():
         sel = tree.selection()
         if not sel:
             messagebox.showinfo("Queue", "Select a book in the queue first.")
             return None
-        return find(sel[0])
+        return sel[0]
 
     def move(delta):
-        j = selected_job()
-        if not j:
-            return
-        with lock:
-            i = jobs.index(j)
-            k = i + delta
-            if 0 <= k < len(jobs):
-                jobs[i], jobs[k] = jobs[k], jobs[i]
-        save_queue()
-        refresh_tree()
+        jid = selected_id()
+        if jid:
+            jq.move(jid, delta)
 
     def remove_selected():
-        j = selected_job()
-        if not j:
-            return
-        if j["id"] == state["running_id"]:
-            messagebox.showwarning("Queue", "This book is being processed right now.")
-            return
-        with lock:
-            jobs.remove(j)
-        save_queue()
-        refresh_tree()
+        jid = selected_id()
+        if not jid:
+            return None
+        try:
+            return jq.remove(jid)
+        except ValueError as e:
+            messagebox.showwarning("Queue", str(e))
+            return None
 
     def edit_selected():
-        j = selected_job()
+        j = remove_selected()
         if not j:
-            return
-        if j["id"] == state["running_id"]:
-            messagebox.showwarning("Queue", "This book is being processed right now.")
             return
         for k in FORM_KEYS:
             v[k].set(j.get(k, ""))
@@ -423,37 +391,21 @@ def main():
         fast.set(j.get("fast_build", True))
         on_fast()
         set_parts(job_parts(j))
-        with lock:
-            jobs.remove(j)
-        save_queue()
-        refresh_tree()
         log(f"Moved '{j['title']}' back to the form for editing. Click 'Add to queue' when done.")
 
     def retry_failed():
-        with lock:
-            for j in jobs:
-                if j["status"].startswith("Failed"):
-                    j["status"] = "Waiting"
-        save_queue()
-        refresh_tree()
-        wake.set()
+        jq.retry_failed()
 
     def clear_finished():
-        with lock:
-            jobs[:] = [j for j in jobs if j["status"] != "Done"]
-        save_queue()
-        refresh_tree()
+        jq.clear_finished()
 
     def toggle_pause():
-        state["paused"] = not state["paused"]
-        pause_btn.configure(text="▶  Resume queue" if state["paused"] else "⏸  Pause queue")
-        if state["paused"]:
-            log("Queue paused - the current book will finish, then it stops.")
-            if not state["running_id"]:
-                status.set("Paused")
-        else:
+        if jq.paused:
+            jq.resume()
             log("Queue resumed.")
-            wake.set()
+        else:
+            jq.pause()
+            log("Queue paused - the current book will finish, then it stops.")
 
     # ---------------- form helpers ----------------
     def clear_form():
@@ -623,99 +575,55 @@ def main():
             messagebox.showerror("Cover", f"Cover file not found:\n{job['cover']}")
             return
         save_settings()
-        job.update(id=uuid.uuid4().hex[:8], status="Waiting")
-        with lock:
-            jobs.append(job)
-        save_queue()
-        refresh_tree()
+        jq.add(job)
         log(f"Added to queue: {job['title']}" + (f" ({len(job['parts'])} parts)" if len(job["parts"]) > 1 else ""))
         clear_form()
-        wake.set()
-
-    # ---------------- worker ----------------
-    def next_waiting():
-        with lock:
-            for j in jobs:
-                if j["status"] == "Waiting":
-                    return dict(j)
-        return None
-
-    def worker():
-        while True:
-            job = None if state["paused"] else next_waiting()
-            if not job:
-                ui_q.put(("idle",))
-                wake.wait()
-                wake.clear()
-                continue
-            missing = check_tools()
-            if missing:
-                ui_q.put(("tools", missing))
-                state["paused"] = True
-                ui_q.put(("paused",))
-                continue
-            jid = job["id"]
-            state["running_id"] = jid
-            ui_q.put(("status", jid, "Running"))
-            log("=" * 50)
-            log(f"Starting: {job['title']}")
-
-            def progress(frac, label, jid=jid, title=job["title"]):
-                ui_q.put(("progress", frac, f"{title} — {label}"))
-                short = label.split(":")[0].replace("Step ", "")
-                m = re.search(r"\(part (\d+/\d+)\)", label)
-                if m:
-                    short += f" part {m.group(1)}"
-                pct = f" {int(frac * 100)}%" if frac is not None and label != "Done!" else ""
-                ui_q.put(("status", jid, f"Running {short}{pct}"))
-
-            try:
-                final = make_audiobook(job, log, progress)
-                log(f"✔ Created: {final}")
-                ui_q.put(("status", jid, "Done"))
-                ui_q.put(("done", str(final)))
-            except Exception as e:
-                log(f"✖ Failed: {job['title']}\n{e}")
-                ui_q.put(("status", jid, "Failed"))
-            state["running_id"] = None
-            ui_q.put(("save",))
 
     # ---------------- UI loop ----------------
     def apply_title(video_title):
         if not v["title"].get():
             v["title"].set(book_title_from_video(video_title))
 
+    def on_queue_event(e):
+        """Something happened in the queue (see JobQueue for the event types)."""
+        t = e["type"]
+        if t == "changed":
+            refresh_tree()
+        elif t == "log":
+            write_log(e["message"])
+        elif t == "progress":
+            j = jq.get(e["id"])
+            if not j:
+                return
+            status.set(f"{j['title']} — {e['step']}")
+            if e["progress"] is None:
+                bar.configure(mode="indeterminate")
+                bar.start(15)
+            else:
+                bar.stop()
+                bar.configure(mode="determinate", value=e["progress"])
+            if tree.exists(e["id"]):
+                tree.set(e["id"], "status", status_text(j))
+        elif t == "idle":
+            bar.stop()
+            bar.configure(mode="determinate", value=0)
+            status.set("Paused" if jq.paused else "Idle — add a book to the queue")
+        elif t == "done":
+            if sys.platform == "win32" and not jq.waiting_count():
+                subprocess.Popen(["explorer", "/select,", e["output"]])
+        elif t == "tools_missing":
+            refresh_tree()
+            messagebox.showerror("Missing tools", "Not found: " + ", ".join(e["missing"]) +
+                                 "\n\nInstall them, make sure they are on PATH, then Resume.")
+
     def poll():
         try:
             while True:
                 kind, *data = ui_q.get_nowait()
-                if kind == "log":
+                if kind == "jq":
+                    on_queue_event(data[0])
+                elif kind == "log":
                     write_log(data[0])
-                elif kind == "progress":
-                    frac, label = data
-                    status.set(label)
-                    if frac is None:
-                        bar.configure(mode="indeterminate")
-                        bar.start(15)
-                    else:
-                        bar.stop()
-                        bar.configure(mode="determinate", value=frac)
-                elif kind == "status":
-                    set_status(*data)
-                elif kind == "save":
-                    save_queue()
-                elif kind == "idle":
-                    bar.stop()
-                    bar.configure(mode="determinate", value=0)
-                    status.set("Paused" if state["paused"] else "Idle — add a book to the queue")
-                elif kind == "done":
-                    if sys.platform == "win32" and not next_waiting():
-                        subprocess.Popen(["explorer", "/select,", data[0]])
-                elif kind == "paused":
-                    pause_btn.configure(text="▶  Resume queue")
-                elif kind == "tools":
-                    messagebox.showerror("Missing tools", "Not found: " + ", ".join(data[0]) +
-                                         "\n\nInstall them, make sure they are on PATH, then Resume.")
                 elif kind == "error":
                     messagebox.showerror("Error", data[0])
                 elif kind == "playlist":
@@ -775,16 +683,16 @@ def main():
         root.after(100, poll)
 
     def on_close():
-        if state["running_id"] and not messagebox.askyesno(
+        if jq.running_id and not messagebox.askyesno(
                 "Quit?", "A book is being processed right now.\nQuit anyway? (it will restart next time)"):
             return
-        save_queue()
+        jq.save()
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", on_close)
     refresh_tree()
-    if any(j["status"] == "Waiting" for j in jobs):
-        log(f"Resuming saved queue ({sum(j['status'] == 'Waiting' for j in jobs)} waiting).")
-    threading.Thread(target=worker, daemon=True).start()
+    if jq.waiting_count():
+        log(f"Resuming saved queue ({jq.waiting_count()} waiting).")
+    jq.start()
     poll()
     root.mainloop()
