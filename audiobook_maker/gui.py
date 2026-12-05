@@ -194,14 +194,35 @@ def main():
     row += 1
     tabs = []   # each: {frame, url, ts, fetch_btn, comments_btn}
 
+    # The timestamps box shows a grey example while it is empty ("placeholder").
+    # tab["placeholder"] says whether the box currently shows the example or real text.
     def tab_ts_text(tab):
-        t = tab["ts"].get("1.0", "end")
-        return "" if t.strip() == EXAMPLE.strip() else t.strip()
+        return "" if tab["placeholder"] else tab["ts"].get("1.0", "end").strip()
+
+    def show_placeholder(tab):
+        tab["ts"].delete("1.0", "end")
+        tab["ts"].insert("1.0", EXAMPLE)
+        tab["ts"].configure(foreground="gray")
+        tab["placeholder"] = True
 
     def set_tab_ts(tab, text):
+        if not text:
+            show_placeholder(tab)
+            return
         tab["ts"].delete("1.0", "end")
-        tab["ts"].insert("1.0", text or EXAMPLE)
-        tab["ts"].configure(foreground="black" if text else "gray")
+        tab["ts"].insert("1.0", text)
+        tab["ts"].configure(foreground="black")
+        tab["placeholder"] = False
+
+    def on_ts_focus_in(tab):
+        if tab["placeholder"]:          # clicking into the box removes the example
+            tab["ts"].delete("1.0", "end")
+            tab["ts"].configure(foreground="black")
+            tab["placeholder"] = False
+
+    def on_ts_focus_out(tab):
+        if not tab["ts"].get("1.0", "end").strip():   # left empty: show the example again
+            show_placeholder(tab)
 
     def relabel_tabs():
         for i, t in enumerate(tabs):
@@ -222,8 +243,8 @@ def main():
             row=1, column=0, columnspan=4, sticky="w", **pad)
         tab["ts"] = scrolledtext.ScrolledText(f, height=8, wrap="none", font=("Consolas", 10))
         tab["ts"].grid(row=2, column=0, columnspan=4, sticky="nsew", **pad)
-        tab["ts"].bind("<FocusIn>", lambda e: tab_ts_text(tab) == "" and set_tab_ts(tab, "")
-                       or tab["ts"].configure(foreground="black"))
+        tab["ts"].bind("<FocusIn>", lambda e: on_ts_focus_in(tab))
+        tab["ts"].bind("<FocusOut>", lambda e: on_ts_focus_out(tab))
         set_tab_ts(tab, ts)
         tabs.append(tab)
         nb.add(f)
