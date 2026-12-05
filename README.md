@@ -64,6 +64,7 @@ The choice is saved and used for every download.
 audiobook_maker/
   __main__.py    start the app:  python -m audiobook_maker
   gui.py         the tkinter window
+  jobqueue.py    the book queue: saved list + background worker (no GUI code)
   builder.py     make_audiobook: YouTube links -> finished M4B
   youtube.py     yt-dlp: video info, comments, playlists, login, error messages
   media.py       ffprobe/ffmpeg helpers: duration, codec, chapters file
@@ -71,7 +72,7 @@ audiobook_maker/
   process.py     running external programs and reading their output
 tests/           pytest tests
 ```
-Dependencies only point down the list: `gui` uses `builder`, which uses `youtube`/`media`, which use `timestamps`/`process`.
+Dependencies only point down the list: `gui` uses `jobqueue` and `builder`, which use `youtube`/`media`, which use `timestamps`/`process`.
 
 ## For developers: tests
 The tests check the timestamp parsing and chapter logic (no YouTube or ffmpeg needed).
