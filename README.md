@@ -64,6 +64,7 @@ The choice is saved and used for every download.
 audiobook_maker/
   __main__.py    start the app:  python -m audiobook_maker
   gui.py         the tkinter window
+  server.py      the web API (FastAPI) for the coming React frontend
   jobqueue.py    the book queue: saved list + background worker (no GUI code)
   builder.py     make_audiobook: YouTube links -> finished M4B
   youtube.py     yt-dlp: video info, comments, playlists, login, error messages
@@ -72,11 +73,20 @@ audiobook_maker/
   process.py     running external programs and reading their output
 tests/           pytest tests
 ```
-Dependencies only point down the list: `gui` uses `jobqueue` and `builder`, which use `youtube`/`media`, which use `timestamps`/`process`.
+Dependencies only point down the list: `gui` and `server` use `jobqueue` and `builder`, which use `youtube`/`media`, which use `timestamps`/`process`.
+
+## For developers: the web API
+The same queue, reachable over HTTP, for the React frontend we are building.
+```
+pip install -r requirements.txt
+python -m audiobook_maker.server
+```
+Open http://127.0.0.1:8000/docs to see every endpoint and try it in the browser.
+Stop the server with Ctrl+C. Don't run the server and the window at the same time: they share `queue.json`.
 
 ## For developers: tests
-The tests check the timestamp parsing and chapter logic (no YouTube or ffmpeg needed).
+The tests check the timestamp parsing, the chapter logic, the queue and the web API (no YouTube or ffmpeg needed).
 ```
-pip install pytest
+pip install -r requirements.txt
 python -m pytest
 ```

@@ -1,0 +1,8 @@
+# Needed only for the web server (python -m audiobook_maker.server).
+# The tkinter window works without them.
+fastapi
+uvicorn
+
+# For running the tests (python -m pytest)
+pytest
+httpx
